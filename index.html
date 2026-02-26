@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Cosmic God Engine</title>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-webgl"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/hand-pose-detection"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands"></script>
+
+<style>
+body{margin:0;overflow:hidden;background:black;font-family:Arial}
+#hud{
+position:absolute;
+top:10px;
+left:10px;
+color:white;
+background:rgba(0,0,0,0.6);
+padding:15px;
+border-radius:12px;
+font-size:13px;
+line-height:1.6;
+}
+video{display:none}
+</style>
+</head>
+<body>
+
+<div id="hud">
+OPEN PALM → Zoom In<br>
+FIST → Compress<br>
+PEACE ✌ → Lock Rotation<br>
+THUMBS UP → Color Flow<br>
+BOTH OPEN → Color Shift<br>
+BOTH FIST → Strong Collapse<br>
+MOVE HAND → Rotate
+</div>
+
+<video id="video" autoplay playsinline></video>
+
+<script>
+
+// ---------------- THREE SETUP ----------------
+
+let scene = new THREE.Scene();
+
+let camera = new THREE.PerspectiveCamera(75,window.innerWidth/window.innerHeight,0.1,1000);
+camera.position.z = 8;
+
+let renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth,window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// ---------------- BACKGROUND ----------------
+
+let bgGeo = new THREE.SphereGeometry(200,32,32);
+let bgMat = new THREE.MeshBasicMaterial({color:0x040410,side:THREE.BackSide});
+let background = new THREE.Mesh(bgGeo,bgMat);
+scene.add(background);
+
+// ---------------- LIGHT ----------------
+
+let godLight = new THREE.PointLight(0x66ccff,2,50);
+godLight.position.set(0,0,5);
+scene.add(godLight);
+
+// ---------------- GALAXY ----------------
+
+const STAR_COUNT = 1500;
+let geo = new THREE.BufferGeometry();
+let posArr = [];
+
+for(let i=0;i<STAR_COUNT;i++){
+let r = 2*Math.cbrt(Math.random());
+let theta=Math.random()*2*Math.PI;
+let phi=Math.acos(2*Math.random()-1);
+
+posArr.push(
+r*Math.sin(phi)*Math.cos(theta),
+r*Math.sin(phi)*Math.sin(theta),
+r*Math.cos(phi)
+);
+}
+
+geo.setAttribute('position',new THREE.Float32BufferAttribute(posArr,3));
+
+let mat = new THREE.PointsMaterial({
+size:0.14,
+color:0x66ccff,
+transparent:true,
+opacity:0.95,
+blending:THREE.AdditiveBlending,
+depthWrite:false
+});
+
+let galaxy = new THREE.Points(geo,mat);
+scene.add(galaxy);
+
+// ---------------- BOUNDARY SPHERE ----------------
+
+const boundaryGeometry = new THREE.SphereGeometry(3.5,32,32);
+const boundaryMaterial = new THREE.MeshBasicMaterial({
+color:0x00ffff,
+wireframe:true,
+transparent:true,
+opacity:0.15
+});
+const boundarySphere = new THREE.Mesh(boundaryGeometry,boundaryMaterial);
+scene.add(boundarySphere);
+
+// ---------------- STATE ----------------
+
+function smooth(a,b,f=0.08){ return a+(b-a)*f }
+
+let targetZoom=8, zoom=8;
+let zoomVelocity=0;
+
+let rotX=0,rotY=0,targetRotX=0,targetRotY=0;
+let rotationLocked=false;
+
+let baseScale=1;
+let scaleVelocity=0;
+
+let hue=0;
+let gestureCooldown=0;
+
+// ---------------- HAND SETUP ----------------
+
+const video=document.getElementById("video");
+
+async function setupCamera(){
+let stream=await navigator.mediaDevices.getUserMedia({video:true});
+video.srcObject=stream;
+return new Promise(res=>video.onloadedmetadata=()=>res(video));
+}
+
+async function loadModel(){
+await tf.setBackend('webgl');
+const model=handPoseDetection.SupportedModels.MediaPipeHands;
+return await handPoseDetection.createDetector(model,{
+runtime:'mediapipe',
+solutionPath:'https://cdn.jsdelivr.net/npm/@mediapipe/hands'
+});
+}
+
+function dist(a,b){
+return Math.hypot(a.x-b.x,a.y-b.y);
+}
+
+// ---------------- GESTURES ----------------
+
+async function detect(detector){
+
+let hands=await detector.estimateHands(video);
+
+if(gestureCooldown>0) gestureCooldown--;
+
+if(hands.length>0){
+
+hands.forEach(hand=>{
+
+let wrist=hand.keypoints[0];
+let thumb=hand.keypoints[4];
+let index=hand.keypoints[8];
+let middle=hand.keypoints[12];
+let pinky=hand.keypoints[20];
+
+let openPalm = dist(index,wrist)>80 && dist(pinky,wrist)>80;
+let fist = dist(index,wrist)<40 && dist(pinky,wrist)<40;
+let peace = dist(index,middle)>60 && dist(pinky,wrist)<50;
+
+let moveX=(wrist.x-video.videoWidth/2)/300;
+let moveY=(wrist.y-video.videoHeight/2)/300;
+
+if(!rotationLocked){
+targetRotX=moveY*3;
+targetRotY=moveX*3;
+}
+
+// Continuous zoom
+if(openPalm){
+zoomVelocity -= 0.2;
+}
+
+// Continuous compress
+if(fist){
+scaleVelocity -= 0.03;
+}
+
+// Peace lock
+if(peace && gestureCooldown===0){
+rotationLocked=!rotationLocked;
+gestureCooldown=25;
+}
+
+// Thumbs up color flow
+if(thumb.y < hand.keypoints[3].y){
+hue+=0.01;
+galaxy.material.color.setHSL(hue%1,1,0.6);
+godLight.color.setHSL(hue%1,1,0.6);
+}
+
+});
+
+// TWO HANDS LOGIC
+if(hands.length===2){
+
+let d=dist(hands[0].keypoints[0],hands[1].keypoints[0]);
+
+let fist1=dist(hands[0].keypoints[8],hands[0].keypoints[0])<40;
+let fist2=dist(hands[1].keypoints[8],hands[1].keypoints[0])<40;
+
+let open1=dist(hands[0].keypoints[8],hands[0].keypoints[0])>80;
+let open2=dist(hands[1].keypoints[8],hands[1].keypoints[0])>80;
+
+// Both fists strong collapse
+if(fist1 && fist2){
+scaleVelocity -= 0.08;
+}
+
+// Both open color shift
+if(open1 && open2 && gestureCooldown===0){
+hue=Math.random();
+galaxy.material.color.setHSL(hue,1,0.6);
+godLight.color.setHSL(hue,1,0.6);
+gestureCooldown=40;
+}
+
+// Distance expand
+if(d>350){
+scaleVelocity += 0.05;
+}
+}
+
+}
+
+requestAnimationFrame(()=>detect(detector));
+}
+
+// ---------------- ANIMATION ----------------
+
+function animate(){
+requestAnimationFrame(animate);
+
+// Smooth rotation
+rotX=smooth(rotX,targetRotX);
+rotY=smooth(rotY,targetRotY);
+
+if(!rotationLocked){
+galaxy.rotation.x=rotX;
+galaxy.rotation.y+=0.002;
+galaxy.rotation.y+=rotY*0.05;
+}
+
+// Zoom physics
+targetZoom+=zoomVelocity;
+targetZoom=Math.max(3,Math.min(15,targetZoom));
+zoom=smooth(zoom,targetZoom);
+camera.position.z=zoom;
+zoomVelocity*=0.9;
+
+// Scale physics
+baseScale+=scaleVelocity;
+baseScale=Math.max(0.3,Math.min(3,baseScale));
+galaxy.scale.set(baseScale,baseScale,baseScale);
+scaleVelocity*=0.85;
+
+// Star pulse
+galaxy.material.size=0.14+Math.sin(Date.now()*0.003)*0.015;
+
+// Background subtle shift
+background.material.color.setHSL(
+0.6+Math.sin(Date.now()*0.0003)*0.05,
+0.5,
+0.05
+);
+
+// Boundary rotate
+boundarySphere.rotation.y+=0.001;
+boundarySphere.rotation.x+=0.0007;
+
+renderer.render(scene,camera);
+}
+
+// ---------------- INIT ----------------
+
+(async function(){
+await setupCamera();
+video.play();
+const detector=await loadModel();
+detect(detector);
+animate();
+})();
+
+</script>
+</body>
+</html>
